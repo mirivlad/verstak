@@ -290,3 +290,60 @@ func TestApplyRemoteWorkspaceFolderCreatePreservesUUID(t *testing.T) {
 		t.Fatalf("folder identity was not retained: %+v %v", folder, ok)
 	}
 }
+
+func TestInitialPullFollowsOnlyNewlyMaterializedFiles(t *testing.T) {
+	for _, tc := range []string{"new", "identical local", "changed during pull", "occupied destination"} {
+		t.Run(tc, func(t *testing.T) {
+			app, root := newFilesTestApp(t, []string{"files.read", "files.write", "files.delete"})
+			app.syncSvc = syncsvc.NewService(root, "local")
+			created := map[string]string{}
+			write := func(name, text string) {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc == "identical local" {
+				write("note.md", "v1")
+			}
+			apply := func(seq int, kind, body string) error {
+				return app.applyPulledOp(nil, testInitialFileOp(seq, fmt.Sprint(seq), kind, "note.md", body), true, created)
+			}
+			if err := apply(1, "create", `{"content":"v1"}`); err != nil {
+				t.Fatal(err)
+			}
+			if tc == "changed during pull" {
+				write("note.md", "mine")
+			}
+			err := apply(2, "update", `{"content":"v2"}`)
+			if tc == "identical local" || tc == "changed during pull" {
+				if err == nil {
+					t.Fatal("overwrote a local file")
+				}
+				want := "v1"
+				if tc == "changed during pull" {
+					want = "mine"
+				}
+				expectText(t, app, "note.md", want)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc == "occupied destination" {
+				write("new.md", "mine")
+			}
+			err = apply(3, "move", `{"fromPath":"note.md","toPath":"new.md"}`)
+			if tc == "occupied destination" {
+				if err == nil {
+					t.Fatal("overwrote destination")
+				}
+				expectText(t, app, "new.md", "mine")
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectText(t, app, "new.md", "v2")
+		})
+	}
+}
