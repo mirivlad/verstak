@@ -702,6 +702,7 @@ func (a *App) pullRemoteOps(client *syncsvc.Client, cursor int, initialReconcili
 }
 
 func (a *App) pullRemoteOpsWithSkips(client *syncsvc.Client, cursor int, initialReconciliation bool, obsoleteHistory map[string]bool) (pulled, nextCursor, serverSequence int, err error) {
+	created := make(map[string]string)
 	nextCursor = cursor
 	for {
 		pageStartCursor := nextCursor
@@ -723,7 +724,7 @@ func (a *App) pullRemoteOpsWithSkips(client *syncsvc.Client, cursor int, initial
 			}
 			lastSequenceInPage = op.ServerSequence
 			if !obsoleteHistory[op.OpID] {
-				if err := a.applyRemoteOpWithClient(client, op, initialReconciliation); err != nil {
+				if err := a.applyPulledOp(client, op, initialReconciliation, created); err != nil {
 					path := syncOperationPath(op)
 					errMsg := fmt.Sprintf("pull apply failed at sequence %d for %s %s (%s): %v", op.ServerSequence, op.EntityType, path, op.OpID, err)
 					_ = a.updateSyncError(errMsg)

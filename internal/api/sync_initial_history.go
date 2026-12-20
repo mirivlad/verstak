@@ -125,3 +125,70 @@ func fetchInitialFileHistory(client *syncsvc.Client) (map[string]bool, error) {
 		cursor = last
 	}
 }
+
+// During bootstrap only a file newly written by this pull can be safely
+// edited again. An identical file found on disk before create is still local.
+// Never let the exception survive a restart, a path collision or a local edit.
+func (a *App) applyPulledOp(client *syncsvc.Client, op syncsvc.Op, initial bool, created map[string]string) error {
+	if op.DeviceID != "" && op.DeviceID == a.localSyncDeviceID() {
+		return nil
+	}
+	if !initial || op.EntityType != syncsvc.EntityFile {
+		if initial && (op.EntityType == syncsvc.EntityFolder || op.EntityType == syncsvc.EntityWorkspace || op.EntityType == syncsvc.EntityWorkspaceFolder) && op.OpType != syncsvc.OpCreate {
+			clear(created)
+		}
+		return a.applyRemoteOpWithClient(client, op, initial)
+	}
+	payload, err := parseSyncFilePayload(op.PayloadJSON)
+	if err != nil {
+		return err
+	}
+	path := syncPayloadPath(op, payload)
+	if op.OpType == syncsvc.OpMove {
+		path = payload.FromPath
+		if path == "" {
+			path = op.EntityID
+		}
+	}
+	var ours bool
+	if hash, ok := created[path]; ok {
+		ours, _, err = a.remoteFileMatches(path, syncFilePayload{ContentHash: hash})
+		if err != nil {
+			return err
+		}
+	}
+	switch op.OpType {
+	case syncsvc.OpCreate, syncsvc.OpUpdate:
+		exists, err := a.syncPathExists(path)
+		if err != nil {
+			return err
+		}
+		if err = a.applyRemoteOpWithClient(client, op, !ours); err != nil {
+			return err
+		}
+		if !exists || ours {
+			hash, err := remotePayloadHash(payload)
+			if err != nil {
+				return err
+			}
+			created[path] = hash
+		}
+		return nil
+	case syncsvc.OpMove:
+		if ours {
+			exists, err := a.syncPathExists(payload.ToPath)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				if err = a.applyRemoteOpWithClient(client, op, false); err != nil {
+					return err
+				}
+				created[payload.ToPath] = created[path]
+				delete(created, path)
+				return nil
+			}
+		}
+	}
+	return a.applyRemoteOpWithClient(client, op, true)
+}
