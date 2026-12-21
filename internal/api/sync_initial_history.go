@@ -93,7 +93,7 @@ func obsoleteInitialFileOps(ops []syncsvc.Op) map[string]bool {
 // snapshot of the server log is needed to distinguish transient old operations
 // from still-live remote files before touching any local data. If preflight
 // fails, the caller must not proceed to reconciliation or push.
-func fetchInitialFileHistory(client *syncsvc.Client) (map[string]bool, error) {
+func fetchInitialFileHistory(client *syncsvc.Client) ([]syncsvc.Op, error) {
 	const maxHistoryOps = 200000
 	var operations []syncsvc.Op
 	cursor := 0
@@ -117,7 +117,7 @@ func fetchInitialFileHistory(client *syncsvc.Client) (map[string]bool, error) {
 		}
 		operations = append(operations, page.Ops...)
 		if !page.HasMore {
-			return obsoleteInitialFileOps(operations), nil
+			return operations, nil
 		}
 		if last <= cursor {
 			return nil, fmt.Errorf("initial remote history did not advance the cursor")

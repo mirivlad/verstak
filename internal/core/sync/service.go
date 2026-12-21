@@ -166,6 +166,12 @@ func (s *Service) recordOps(newOps []Op) error {
 
 // RecordRemoteOp writes a remote op to the local ops file.
 func (s *Service) RecordRemoteOp(op Op) error {
+	return s.RecordRemoteOps([]Op{op})
+}
+
+// RecordRemoteOps keeps original server operations, including superseded
+// creates, separate from pending local operations with the same op_id.
+func (s *Service) RecordRemoteOps(batch []Op) error {
 	if err := s.ensureDir(); err != nil {
 		return err
 	}
@@ -175,16 +181,20 @@ func (s *Service) RecordRemoteOp(op Op) error {
 	if err != nil {
 		return err
 	}
-	remoteID := op.OpID + "-remote"
+	seen := make(map[string]bool, len(ops))
 	for _, existing := range ops {
-		if existing.ID == remoteID {
-			return nil
-		}
+		seen[existing.ID] = true
 	}
-	op.ID = remoteID
-	op.PushedAt = &now
-	op.AppliedAt = &now
-	ops = append(ops, op)
+	for _, op := range batch {
+		op.ID = op.OpID + "-remote"
+		if seen[op.ID] {
+			continue
+		}
+		seen[op.ID] = true
+		op.PushedAt = &now
+		op.AppliedAt = &now
+		ops = append(ops, op)
+	}
 	return s.saveOps(ops)
 }
 
@@ -211,23 +221,37 @@ func (s *Service) HasUnpushedPath(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return PendingPath(ops, path), nil
+}
+
+// PendingPath checks a queue already loaded for initial reconciliation.
+func PendingPath(ops []Op, path string) bool {
 	for _, op := range ops {
-		if syncPathsOverlap(path, op.EntityID) {
-			return true, nil
+		// Creating a parent does not modify existing descendants. Moves,
+		// deletes and edits still protect both sides of the path boundary.
+		owns := func(candidate string) bool {
+			if op.OpType == OpCreate && (op.EntityType == EntityFolder || op.EntityType == EntityWorkspaceFolder || op.EntityType == EntityWorkspace) && strings.HasPrefix(path, candidate+"/") {
+				return false
+			}
+			return syncPathsOverlap(path, candidate)
+		}
+		if owns(op.EntityID) {
+			return true
 		}
 		var payload struct {
-			Path     string `json:"path"`
-			FromPath string `json:"fromPath"`
-			ToPath   string `json:"toPath"`
+			PreviousPath string `json:"previousPath"`
+			Path         string `json:"path"`
+			FromPath     string `json:"fromPath"`
+			ToPath       string `json:"toPath"`
 		}
 		if op.PayloadJSON == "" || json.Unmarshal([]byte(op.PayloadJSON), &payload) != nil {
 			continue
 		}
-		if syncPathsOverlap(path, payload.Path) || syncPathsOverlap(path, payload.FromPath) || syncPathsOverlap(path, payload.ToPath) {
-			return true, nil
+		if owns(payload.PreviousPath) || owns(payload.Path) || owns(payload.FromPath) || owns(payload.ToPath) {
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 func syncPathsOverlap(left, right string) bool {

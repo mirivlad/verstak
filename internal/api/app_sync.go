@@ -537,11 +537,16 @@ func (a *App) syncNow() (map[string]interface{}, error) {
 	}
 
 	var obsoleteHistory map[string]bool
+	projected := 0
 	if !bootstrapComplete {
-		// Inspect the server's complete file history before changing the local
-		// vault. A file created, moved, and later deleted remotely must not
-		// move a distinct pre-existing local file during the initial pull.
-		obsoleteHistory, err = fetchInitialFileHistory(client)
+		history, err := fetchInitialFileHistory(client)
+		if err == nil {
+			if needsTreeProjection(history) {
+				projected, lastPullSeq, err = a.bootstrapTree(client, history, lastPullSeq, initialSnapshot)
+			} else {
+				obsoleteHistory = obsoleteInitialFileOps(history)
+			}
+		}
 		if err != nil {
 			_ = a.updateSyncError(err.Error())
 			return nil, err
@@ -562,6 +567,7 @@ func (a *App) syncNow() (map[string]interface{}, error) {
 			return nil, fmt.Errorf("save sync warning: %w", err)
 		}
 	}
+	pulled += projected
 	if !bootstrapComplete {
 		if err := a.syncSvc.RecordBootstrapOps(initialSnapshot); err != nil {
 			return nil, fmt.Errorf("record initial local snapshot: %w", err)
@@ -697,6 +703,15 @@ func (a *App) uploadPendingBlobs(client *syncsvc.Client, ops []syncsvc.Op) error
 	return nil
 }
 
+func (a *App) notifySyncChanges(treeChanged, filesChanged bool) {
+	if treeChanged && a.ctx != nil {
+		emitFrontendEvent(a.ctx, "verstak:workspace-tree-changed")
+	}
+	if filesChanged {
+		a.publishFileActivity("file.changed", "verstak.sync", "", map[string]interface{}{"operation": "sync"})
+	}
+}
+
 func (a *App) pullRemoteOps(client *syncsvc.Client, cursor int, initialReconciliation bool) (pulled, nextCursor, serverSequence int, err error) {
 	return a.pullRemoteOpsWithSkips(client, cursor, initialReconciliation, nil)
 }
@@ -704,14 +719,7 @@ func (a *App) pullRemoteOps(client *syncsvc.Client, cursor int, initialReconcili
 func (a *App) pullRemoteOpsWithSkips(client *syncsvc.Client, cursor int, initialReconciliation bool, obsoleteHistory map[string]bool) (pulled, nextCursor, serverSequence int, err error) {
 	// Notify once per pull, including any successful prefix before an error.
 	var treeChanged, filesChanged bool
-	defer func() {
-		if treeChanged && a.ctx != nil {
-			emitFrontendEvent(a.ctx, "verstak:workspace-tree-changed")
-		}
-		if filesChanged {
-			a.publishFileActivity("file.changed", "verstak.sync", "", map[string]interface{}{"operation": "sync"})
-		}
-	}()
+	defer func() { a.notifySyncChanges(treeChanged, filesChanged) }()
 	created := make(map[string]string)
 	nextCursor = cursor
 	for {
@@ -735,10 +743,9 @@ func (a *App) pullRemoteOpsWithSkips(client *syncsvc.Client, cursor int, initial
 			lastSequenceInPage = op.ServerSequence
 			if !obsoleteHistory[op.OpID] {
 				if err := a.applyPulledOp(client, op, initialReconciliation, created); err != nil {
-					path := syncOperationPath(op)
-					errMsg := fmt.Sprintf("pull apply failed at sequence %d for %s %s (%s): %v", op.ServerSequence, op.EntityType, path, op.OpID, err)
-					_ = a.updateSyncError(errMsg)
-					return pulled, nextCursor, serverSequence, fmt.Errorf("%s", errMsg)
+					applyErr := pullApplyError(op, err)
+					_ = a.updateSyncError(applyErr.Error())
+					return pulled, nextCursor, serverSequence, applyErr
 				}
 				if op.DeviceID == "" || op.DeviceID != a.localSyncDeviceID() {
 					switch op.EntityType {

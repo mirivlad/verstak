@@ -1126,7 +1126,11 @@ func diffWorkspaceSnapshots(previous, next *Snapshot, deviceID string) ([]Op, er
 			continue
 		}
 		ops = append(ops, newWorkspaceSnapshotOp(deviceID, workspaceID, OpCreate, currentWorkspace, ""))
-		delete(next.Entries, currentWorkspace.Path)
+		// The semantic create owns the directory. Keep it in the saved
+		// snapshot, otherwise the next scan emits a spurious folder create.
+		if entry, ok := next.Entries[currentWorkspace.Path]; ok {
+			previous.Entries[currentWorkspace.Path] = entry
+		}
 	}
 	sort.Slice(ops, func(i, j int) bool {
 		if ops[i].OpType != ops[j].OpType {
