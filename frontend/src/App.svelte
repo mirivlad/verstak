@@ -210,7 +210,12 @@
   }
 
   function mouseHistoryDirection(event) {
-    if (currentView === 'workspace') return '';
+    if (currentView === 'workspace') {
+      // Only intercept Forward when it can reopen an editor. The Files
+      // tool owns mouse navigation through its own folder history.
+      if (navigationStack[navigationIndex + 1]?.currentView !== 'workbench') return '';
+      if (event.button !== 4 && event.button !== 9 && event.which !== 9) return '';
+    }
     if (event.button === 3 || event.button === 8 || event.buttons === 8 || event.buttons === 128 || event.which === 8) return 'back';
     if (event.button === 4 || event.button === 9 || event.buttons === 16 || event.buttons === 256 || event.which === 9) return 'forward';
     return '';
@@ -229,7 +234,7 @@
   }
 
   function handleHistoryRequest(direction, event) {
-    if (dialogResource) return;
+    if (dialogResource || document.querySelector('[role=dialog], dialog[open]')) return;
     if (!direction || event?.defaultPrevented) return;
     if (event?.type === 'mousedown' || event?.type === 'mouseup' || event?.type === 'auxclick' || event?.type === 'pointerdown') {
       const now = Date.now();
@@ -246,7 +251,8 @@
         currentView,
       });
     }
-    const moved = direction === 'back' ? navigateBack() : navigateForward();
+    const handled = currentView === 'workspace' && offerNavigation(activeWorkspaceToolPluginId, direction);
+    const moved = handled || (direction === 'back' ? navigateBack() : navigateForward());
     if (moved && event) {
       event.preventDefault();
       event.stopPropagation();
@@ -293,6 +299,8 @@
 
   async function onVaultOpened() {
     dialogResource = null;
+    navigationStack = [];
+    navigationIndex = -1;
     debug.log('[App] onVaultOpened');
     needsVaultSelection = false;
     vaultStatus = { status: 'open', path: '', vaultId: '' };
@@ -414,21 +422,11 @@
   // browser they mean the folder history, not the shell's view history. Only
   // when it declines does the shell move its own history.
   function onNavigateBack(e) {
-    if (currentView === 'workbench') return;
-    if (currentView === 'workspace' && offerNavigation(activeWorkspaceToolPluginId, 'back')) {
-      e?.preventDefault?.();
-      return;
-    }
-    if (navigateBack()) e?.preventDefault?.();
+    handleHistoryRequest('back', e);
   }
 
   function onNavigateForward(e) {
-    if (currentView === 'workbench') return;
-    if (currentView === 'workspace' && offerNavigation(activeWorkspaceToolPluginId, 'forward')) {
-      e?.preventDefault?.();
-      return;
-    }
-    if (navigateForward()) e?.preventDefault?.();
+    handleHistoryRequest('forward', e);
   }
 
   function onCloseWorkbench(e) {

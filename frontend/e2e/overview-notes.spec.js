@@ -85,3 +85,23 @@ test('Notes follows nested folders and creates inside the selected folder', asyn
   await folder(books + '/Романы').click();
   await expect(page.locator('[data-note-title="Идея"]')).toBeVisible();
 });
+
+test('native and DOM mouse navigation reopen the note and restore the nested list', async ({ page }) => {
+  await page.evaluate(() => window.__wailsMock.putVaultFile('Project/Notes/Books/Chapter.md', '# Chapter'));
+  await page.getByRole('tab', { name: 'Notes', exact: true }).click();
+  const books = page.locator('[data-notes-folder="Project/Notes/Books"]');
+  await books.click();
+  await page.locator('[data-notes-filter]').fill('Chap');
+  await page.locator('[data-note-title="Chapter"]').dblclick();
+  const editor = page.locator('[data-editor-mode]');
+  await expect(editor).toHaveAttribute('data-resource-path', 'Project/Notes/Books/Chapter.md');
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('verstak:navigate-back')));
+  await expect(books).toHaveAttribute('aria-current', 'true');
+  await expect(page.locator('[data-notes-filter]')).toHaveValue('Chap');
+  await page.dispatchEvent('body', 'mousedown', { button: 4, cancelable: true, bubbles: true });
+  await expect(editor).toHaveAttribute('data-resource-path', 'Project/Notes/Books/Chapter.md');
+  await page.dispatchEvent('body', 'mousedown', { button: 3, cancelable: true, bubbles: true });
+  await expect(books).toHaveAttribute('aria-current', 'true');
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('verstak:navigate-forward')));
+  await expect(editor).toHaveAttribute('data-resource-path', 'Project/Notes/Books/Chapter.md');
+});
