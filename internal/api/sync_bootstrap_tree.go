@@ -231,7 +231,7 @@ func (tree bootstrapTree) sharedFiles(initial syncsvc.Snapshot) (map[string]stri
 }
 
 // Reconcile final paths without replaying historical moves or deletions.
-func (a *App) bootstrapTree(client *syncsvc.Client, history []syncsvc.Op, cursor int, initial syncsvc.Snapshot, prefix int) (int, int, error) {
+func (a *App) bootstrapTree(client *syncsvc.Client, history []syncsvc.Op, cursor int, initial syncsvc.Snapshot, prefix int, issues *syncsvc.Issues) (int, int, error) {
 	if len(history) == 0 || history[len(history)-1].ServerSequence < cursor {
 		return 0, cursor, fmt.Errorf("initial history ends before saved cursor %d", cursor)
 	}
@@ -284,7 +284,15 @@ func (a *App) bootstrapTree(client *syncsvc.Client, history []syncsvc.Op, cursor
 				if entry.EntityType == syncsvc.EntityFolder && !parents[path] {
 					continue
 				}
-				return 0, cursor, pullApplyError(entry, fmt.Errorf("conflict: unpushed local removal at %s", path))
+				entry, err := projectedOperation(entry, path)
+				if err != nil {
+					return 0, cursor, err
+				}
+				entry.OpType = syncsvc.OpCreate
+				if err := deferFile(issues, entry, true, false, fmt.Errorf("conflict: unpushed local removal at %s", path)); err != nil {
+					return 0, cursor, pullApplyError(entry, err)
+				}
+				continue
 			}
 		}
 		paths = append(paths, path)
@@ -293,7 +301,7 @@ func (a *App) bootstrapTree(client *syncsvc.Client, history []syncsvc.Op, cursor
 	defer a.notifySyncChanges(true, true)
 	// Save even a partial download before advancing the cursor. Otherwise
 	// a retry after a failed blob fetch would enqueue our own downloads.
-	applyErr := a.materializeInitialTree(client, tree, paths, other, initial, baseline)
+	applyErr := a.materializeInitialTree(client, tree, paths, other, initial, baseline, issues)
 	warnings, err := a.syncSvc.RebaseSnapshot()
 	if err != nil {
 		return 0, cursor, errors.Join(applyErr, fmt.Errorf("rebase initial snapshot: %w", err))
@@ -314,21 +322,32 @@ func (a *App) bootstrapTree(client *syncsvc.Client, history []syncsvc.Op, cursor
 	return len(batch), end, a.syncSvc.SetLastPullSeq(end)
 }
 
-func (a *App) materializeInitialTree(client *syncsvc.Client, tree bootstrapTree, paths []string, other []syncsvc.Op, initial syncsvc.Snapshot, baseline map[string]string) error {
+// Retries must target the final path, including moves of a parent folder.
+func projectedOperation(op syncsvc.Op, path string) (syncsvc.Op, error) {
+	// Do not re-encode unchanged content, especially inline binary data.
+	if path != syncOperationPath(op) {
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(op.PayloadJSON), &payload); err != nil {
+			return op, pullApplyError(op, err)
+		}
+		payload["path"], _ = json.Marshal(path)
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return op, err
+		}
+		op.PayloadJSON = string(data)
+	}
+	if op.EntityType == syncsvc.EntityFolder || op.EntityType == syncsvc.EntityFile {
+		op.EntityID = path
+	}
+	return op, nil
+}
+
+func (a *App) materializeInitialTree(client *syncsvc.Client, tree bootstrapTree, paths []string, other []syncsvc.Op, initial syncsvc.Snapshot, baseline map[string]string, issues *syncsvc.Issues) error {
 	for _, path := range paths {
-		op := tree[path]
-		// Do not re-encode unchanged content, especially inline binary data.
-		if path != syncOperationPath(op) {
-			var payload map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(op.PayloadJSON), &payload); err != nil {
-				return pullApplyError(op, err)
-			}
-			payload["path"], _ = json.Marshal(path)
-			data, err := json.Marshal(payload)
-			if err != nil {
-				return err
-			}
-			op.PayloadJSON = string(data)
+		op, err := projectedOperation(tree[path], path)
+		if err != nil {
+			return err
 		}
 		// Only an unchanged, verified shared version may take a normal
 		// update. Recheck the file on disk and retain the pending-edit guard.
@@ -348,11 +367,9 @@ func (a *App) materializeInitialTree(client *syncsvc.Client, tree bootstrapTree,
 			delete(initial.Workspaces, op.EntityID)
 		case syncsvc.EntityWorkspaceFolder:
 			delete(initial.Folders, op.EntityID)
-		default:
-			op.EntityID = path
 		}
 		delete(initial.Entries, path)
-		if err := a.applyRemoteOpWithClient(client, op, !update); err != nil {
+		if err := a.applyOrDefer(issues, client, op, !update, make(map[string]string)); err != nil {
 			return pullApplyError(op, err)
 		}
 	}

@@ -191,7 +191,7 @@ func TestBootstrapMoveOutOfTrashedParentAndRestore(t *testing.T) {
 		historyOp(24, "workspace", "restore", newDeal, "Чтение", ""),
 	)
 	for _, cursor := range []int{0, 24} {
-		_, end, err := app.bootstrapTree(nil, history, cursor, syncsvc.Snapshot{}, 0)
+		_, end, err := app.bootstrapTree(nil, history, cursor, syncsvc.Snapshot{}, 0, nil)
 		if err != nil || end != 24 {
 			t.Fatal(end, err)
 		}
@@ -223,7 +223,7 @@ func TestBootstrapProjectionPreservesLocalEditsAndCursor(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := app.bootstrapTree(nil, history, 5, initial, 0); err == nil || !strings.Contains(err.Error(), "conflict:") {
+		if _, _, err := app.bootstrapTree(nil, history, 5, initial, 0, nil); err == nil || !strings.Contains(err.Error(), "conflict:") {
 			t.Fatalf("expected conflict: %v", err)
 		}
 		assertLastPullSequence(t, app.syncSvc, 5)
@@ -273,7 +273,7 @@ func TestBootstrapDoesNotRestoreQueuedLocalDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	history := append(profileHistory(), historyOp(20, "file", "create", "gone.md", "gone.md", ""))
-	if _, _, err := app.bootstrapTree(nil, history, 0, syncsvc.Snapshot{}, 0); err == nil || !strings.Contains(err.Error(), "unpushed local removal") {
+	if _, _, err := app.bootstrapTree(nil, history, 0, syncsvc.Snapshot{}, 0, nil); err == nil || !strings.Contains(err.Error(), "unpushed local removal") {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "gone.md")); !os.IsNotExist(err) {
@@ -327,7 +327,7 @@ func TestSharedBootstrapUpdateRequiresUnchangedLocalVersion(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, _, err = app.bootstrapTree(nil, history, 0, initial, prefix)
+			_, _, err = app.bootstrapTree(nil, history, 0, initial, prefix, nil)
 			if edited {
 				if err == nil || !strings.Contains(err.Error(), "conflict:") {
 					t.Fatal("expected conflict", err)
@@ -371,14 +371,14 @@ func TestBootstrapKeepsLocallyDeletedEmptyFolderAbsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	history := []syncsvc.Op{historyOp(1, "folder", "create", "PlatformTest", "PlatformTest", "")}
-	if _, _, err := app.bootstrapTree(nil, history, 0, syncsvc.Snapshot{}, 0); err != nil {
+	if _, _, err := app.bootstrapTree(nil, history, 0, syncsvc.Snapshot{}, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "PlatformTest")); !os.IsNotExist(err) {
 		t.Fatal("recreated folder", err)
 	}
 	history = append(history, historyOp(2, "file", "create", "PlatformTest/live.md", "PlatformTest/live.md", ""))
-	if _, _, err := app.bootstrapTree(nil, history, 1, syncsvc.Snapshot{}, 0); err == nil {
+	if _, _, err := app.bootstrapTree(nil, history, 1, syncsvc.Snapshot{}, 0, nil); err == nil {
 		t.Fatal("ignored remote file")
 	}
 	assertLastPullSequence(t, app.syncSvc, 1)

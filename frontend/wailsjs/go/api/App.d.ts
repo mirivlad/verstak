@@ -202,6 +202,8 @@ export function PluginSyncConfigure(arg1:string,arg2:string,arg3:string,arg4:str
 
 export function PluginSyncDisconnect(arg1:string):Promise<string>;
 
+export function PluginSyncKeepLocal(arg1:string,arg2:string):Promise<string>;
+
 export function PluginSyncNow(arg1:string):Promise<Record<string, any>|string>;
 
 export function PluginSyncResetKey(arg1:string):Promise<string>;

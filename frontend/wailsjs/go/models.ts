@@ -387,7 +387,30 @@ export namespace api {
 	        this.rootPath = source["rootPath"];
 	    }
 	}
+	export class SyncIssueDTO {
+	    id: string;
+	    sequence: number;
+	    path: string;
+	    reason: string;
+	    outgoing: boolean;
+	    canKeep: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new SyncIssueDTO(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.sequence = source["sequence"];
+	        this.path = source["path"];
+	        this.reason = source["reason"];
+	        this.outgoing = source["outgoing"];
+	        this.canKeep = source["canKeep"];
+	    }
+	}
 	export class SyncStatusDTO {
+	    issues?: SyncIssueDTO[];
 	    configured: boolean;
 	    syncing: boolean;
 	    serverUrl: string;
@@ -403,13 +426,14 @@ export namespace api {
 	    lastError: string;
 	    lastWarning: string;
 	    statusLabel: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new SyncStatusDTO(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.issues = this.convertValues(source["issues"], SyncIssueDTO);
 	        this.configured = source["configured"];
 	        this.syncing = source["syncing"];
 	        this.serverUrl = source["serverUrl"];
@@ -426,6 +450,24 @@ export namespace api {
 	        this.lastWarning = source["lastWarning"];
 	        this.statusLabel = source["statusLabel"];
 	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

@@ -2902,7 +2902,7 @@ func TestSyncNowPreservesAcceptedBatchWhenLaterBatchFails(t *testing.T) {
 	}
 }
 
-func TestSyncNowDoesNotSplitPayloadError(t *testing.T) {
+func TestSyncNowIsolatesOversizedFile(t *testing.T) {
 	app, root := newSyncFilesTestApp(t, []string{"files.read", "files.write", "files.delete"}, "local-device")
 	pushCalls := 0
 	server := newLocalHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2914,6 +2914,14 @@ func TestSyncNowDoesNotSplitPayloadError(t *testing.T) {
 			})
 		case "/api/v1/sync/push":
 			pushCalls++
+			var body struct {
+				Ops []syncsvc.PushOp `json:"ops"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			if len(body.Ops) == 1 && body.Ops[0].EntityID == "large-001.txt" {
+				json.NewEncoder(w).Encode(map[string]any{"accepted": []string{body.Ops[0].OpID}, "count": 1})
+				return
+			}
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"code": "payload_too_large", "error": "operation payload is too large",
@@ -2937,11 +2945,16 @@ func TestSyncNowDoesNotSplitPayloadError(t *testing.T) {
 		}
 	}
 
-	if _, err := app.syncNow(); err == nil || !strings.Contains(err.Error(), "payload_too_large") {
-		t.Fatalf("syncNow error = %v, want payload_too_large", err)
+	if _, err := app.syncNow(); err != nil {
+		t.Fatal(err)
 	}
-	if pushCalls != 1 {
-		t.Fatalf("push calls = %d, want 1", pushCalls)
+	pending, err := app.syncSvc.GetUnpushedOps()
+	if err != nil || len(pending) != 1 || pending[0].EntityID != "large-000.txt" || pushCalls != 3 {
+		t.Fatal("failed to isolate", err, len(pending), pushCalls)
+	}
+	issues, err := app.syncSvc.LoadIssues()
+	if err != nil || len(issues.Items) != 1 || !issues.Items[0].Outgoing {
+		t.Fatal("missing upload issue", err)
 	}
 }
 
@@ -3436,7 +3449,7 @@ func TestSyncNowAppliesEveryPullPageInOrder(t *testing.T) {
 	assertLastPullSequence(t, app.syncSvc, 3)
 }
 
-func TestSyncNowStopsAtFailedRemoteOperationAndRetriesAfterRestart(t *testing.T) {
+func TestSyncNowDefersFailedRemoteOperationAndRetriesAfterRestart(t *testing.T) {
 	app, root := newSyncFilesTestApp(t, []string{"files.read", "files.write", "files.delete"}, "local-device")
 	pullCalls := 0
 	server := newLocalHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3494,18 +3507,15 @@ func TestSyncNowStopsAtFailedRemoteOperationAndRetriesAfterRestart(t *testing.T)
 		t.Fatal(err)
 	}
 
-	if _, err := app.syncNow(); err == nil || !strings.Contains(err.Error(), "sequence 2") {
-		t.Fatalf("first sync error = %v, want failed sequence", err)
+	if _, err := app.syncNow(); err != nil {
+		t.Fatal(err)
 	}
-	assertLastPullSequence(t, app.syncSvc, 1)
-	if _, errStr := app.GetVaultFileMetadata("files.plugin", "Remote/after.txt"); !strings.Contains(errStr, "not-found") {
-		t.Fatalf("operation after failure applied early: %q", errStr)
+	assertLastPullSequence(t, app.syncSvc, 3)
+	expectText(t, app, "Remote/after.txt", "must wait")
+	q, err := app.syncSvc.LoadIssues()
+	if err != nil || len(q.Items) != 1 || q.Items[0].Op.ServerSequence != 2 || q.Items[0].Reason != "parent-not-found" {
+		t.Fatal("missing issue", err, q)
 	}
-	cfg := app.appSettings.Get()
-	if cfg.Sync.LastError == "" || !strings.Contains(cfg.Sync.LastError, "sequence 2") || !strings.Contains(cfg.Sync.LastError, "Missing/blocked.txt") {
-		t.Fatalf("sync status after failed apply = %#v", cfg.Sync)
-	}
-
 	if err := os.Mkdir(filepath.Join(root, "Missing"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -3525,6 +3535,10 @@ func TestSyncNowStopsAtFailedRemoteOperationAndRetriesAfterRestart(t *testing.T)
 	assertLastPullSequence(t, restarted.syncSvc, 3)
 	expectText(t, restarted, "Missing/blocked.txt", "blocked")
 	expectText(t, restarted, "Remote/after.txt", "must wait")
+	q, err = restarted.syncSvc.LoadIssues()
+	if err != nil || len(q.Items) != 0 {
+		t.Fatal("stale issue", err)
+	}
 }
 
 func TestSyncNowBootstrapsExistingLocalSnapshotAfterInitialPull(t *testing.T) {
@@ -3608,7 +3622,7 @@ func TestSyncNowBootstrapsExistingLocalSnapshotAfterInitialPull(t *testing.T) {
 	}
 }
 
-func TestInitialSyncConflictDoesNotOverwriteLocalFileOrAdvanceCursor(t *testing.T) {
+func TestInitialSyncConflictDoesNotOverwriteOrPublishLocalFile(t *testing.T) {
 	app, root := newFilesTestApp(t, []string{"files.read", "files.write", "files.delete"})
 	if err := os.WriteFile(filepath.Join(root, "same-name.txt"), []byte("local value"), 0o644); err != nil {
 		t.Fatal(err)
@@ -3644,7 +3658,15 @@ func TestInitialSyncConflictDoesNotOverwriteLocalFileOrAdvanceCursor(t *testing.
 				}},
 			})
 		case "/api/v1/sync/push":
-			pushCalls++
+			var request struct {
+				Ops []syncsvc.PushOp `json:"ops"`
+			}
+			json.NewDecoder(r.Body).Decode(&request)
+			for _, op := range request.Ops {
+				if op.EntityID == "same-name.txt" {
+					pushCalls++
+				}
+			}
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"accepted": []string{}, "count": 0, "conflicts": []map[string]interface{}{}})
 		default:
 			http.NotFound(w, r)
@@ -3658,17 +3680,17 @@ func TestInitialSyncConflictDoesNotOverwriteLocalFileOrAdvanceCursor(t *testing.
 		t.Fatal(err)
 	}
 
-	if _, err := app.syncNow(); err == nil || !strings.Contains(err.Error(), "initial reconciliation") || !strings.Contains(err.Error(), "same-name.txt") {
-		t.Fatalf("sync error = %v, want explicit initial conflict", err)
+	if _, err := app.syncNow(); err != nil {
+		t.Fatal(err)
 	}
 	expectText(t, app, "same-name.txt", "local value")
-	assertLastPullSequence(t, app.syncSvc, 0)
+	assertLastPullSequence(t, app.syncSvc, 1)
 	if pushCalls != 0 {
-		t.Fatalf("push calls = %d, conflict must not overwrite remote state", pushCalls)
+		t.Fatal("conflict published local data")
 	}
-	bootstrapped, err := app.syncSvc.BootstrapComplete()
-	if err != nil || bootstrapped {
-		t.Fatalf("bootstrap state = %v err=%v, conflict must remain unresolved", bootstrapped, err)
+	q, err := app.syncSvc.LoadIssues()
+	if err != nil || len(q.Items) != 1 || !q.Items[0].Initial {
+		t.Fatal("conflict not recorded", err)
 	}
 }
 

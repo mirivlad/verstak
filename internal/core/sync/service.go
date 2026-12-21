@@ -38,6 +38,9 @@ const (
 
 // Op represents a sync operation.
 type Op struct {
+	// Retain a rejected upload for recovery after the user explicitly
+	// replaces it with a newly saved version. Never send this field.
+	SupersededBy      string  `json:"superseded_by,omitempty"`
 	ID                string  `json:"id"`
 	OpID              string  `json:"op_id"`
 	ServerSequence    int     `json:"server_sequence,omitempty"`
@@ -206,7 +209,7 @@ func (s *Service) GetUnpushedOps() ([]Op, error) {
 	}
 	var unpushed []Op
 	for _, op := range ops {
-		if op.PushedAt == nil {
+		if op.PushedAt == nil && op.SupersededBy == "" {
 			unpushed = append(unpushed, op)
 		}
 	}

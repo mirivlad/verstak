@@ -19,6 +19,36 @@ test.describe('Settings opened for a plugin', () => {
     consoleCollector.assertNoErrors();
   });
 
+  test('sync issues open the local editor and require confirmation to publish', async ({ page }) => {
+    await page.evaluate(() => {
+      window.keepRequests = [];
+      window.go.api.App.PluginSyncStatus = () => Promise.resolve([{
+        configured: true,
+        issues: window.keepRequests.length ? [] : [
+          { id: 'one', sequence: 6, path: 'Project/Notes/Overview.md', reason: 'would replace local file', canKeep: true },
+          { id: 'two', sequence: 7, path: 'Missing/child.md', reason: 'parent-not-found' }
+        ]
+      }, '']);
+      window.go.api.App.PluginSyncKeepLocal = (_, id) => { window.keepRequests.push(id); return Promise.resolve(''); };
+      window.go.api.App.PluginSyncNow = () => Promise.resolve([{}, '']);
+    });
+    await page.locator('.sync-status-bar').click();
+    await page.locator('[data-open-sync-issues]').click();
+    const dialog = page.locator('dialog[data-sync-issues]:visible');
+    await expect(dialog).toContainText('The parent folder is missing.');
+    await expect(dialog.getByRole('button', { name: 'Open in editor' })).toHaveCount(1);
+    await dialog.getByRole('button', { name: 'Open in editor' }).click();
+    await expect(page.locator('[data-editor-mode]')).toHaveAttribute('data-resource-path', 'Project/Notes/Overview.md');
+    await page.locator('.main-content-header .close-btn').click();
+    await page.locator('[data-open-sync-issues]').click();
+    await dialog.getByRole('button', { name: 'Keep local version' }).click();
+    await expect(dialog).toContainText('Replace the remote version');
+    expect(await page.evaluate(() => window.keepRequests)).toEqual([]);
+    await dialog.getByRole('button', { name: 'Send local file' }).click();
+    await expect(dialog).toContainText('No unresolved issues.');
+    expect(await page.evaluate(() => window.keepRequests)).toEqual(['one']);
+  });
+
   test('the sync status bar opens sync settings, and the rest of the list still works', async ({ page }) => {
     // Both the click target and the panel are the shipped Sync frontend now.
     // The regression this covers is exactly a plugin calling

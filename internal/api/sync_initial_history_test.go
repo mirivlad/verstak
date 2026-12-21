@@ -377,7 +377,7 @@ func TestPullNotifiesTreeAfterRemoteChanges(t *testing.T) {
 	}))
 	defer server.Close()
 	client := syncsvc.NewClient(server.URL, "key", "local", root)
-	if _, _, _, err := app.pullRemoteOpsWithSkips(client, 0, false, nil); err != nil {
+	if _, _, _, err := app.pullRemoteOpsWithSkips(client, 0, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if fileChanges != 1 {

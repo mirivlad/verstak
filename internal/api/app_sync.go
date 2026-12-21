@@ -133,21 +133,22 @@ func (a *App) requirePluginSyncAccess(pluginID string, remote bool) error {
 
 // SyncStatusDTO holds sync status information for the frontend.
 type SyncStatusDTO struct {
-	Configured   bool   `json:"configured"`
-	Syncing      bool   `json:"syncing"`
-	ServerURL    string `json:"serverUrl"`
-	VaultID      string `json:"vaultId"`
-	DeviceID     string `json:"deviceId"`
-	DeviceName   string `json:"deviceName"`
-	Connected    bool   `json:"connected"`
-	Revoked      bool   `json:"revoked"`
-	TokenStored  bool   `json:"tokenStored"`
-	UnpushedOps  int    `json:"unpushedOps"`
-	LastSyncAt   string `json:"lastSyncAt"`
-	SyncInterval int    `json:"syncInterval"`
-	LastError    string `json:"lastError"`
-	LastWarning  string `json:"lastWarning"`
-	StatusLabel  string `json:"statusLabel"`
+	Issues       []SyncIssueDTO `json:"issues,omitempty"`
+	Configured   bool           `json:"configured"`
+	Syncing      bool           `json:"syncing"`
+	ServerURL    string         `json:"serverUrl"`
+	VaultID      string         `json:"vaultId"`
+	DeviceID     string         `json:"deviceId"`
+	DeviceName   string         `json:"deviceName"`
+	Connected    bool           `json:"connected"`
+	Revoked      bool           `json:"revoked"`
+	TokenStored  bool           `json:"tokenStored"`
+	UnpushedOps  int            `json:"unpushedOps"`
+	LastSyncAt   string         `json:"lastSyncAt"`
+	SyncInterval int            `json:"syncInterval"`
+	LastError    string         `json:"lastError"`
+	LastWarning  string         `json:"lastWarning"`
+	StatusLabel  string         `json:"statusLabel"`
 }
 
 func (a *App) syncStatus() (*SyncStatusDTO, error) {
@@ -191,6 +192,11 @@ func (a *App) syncStatus() (*SyncStatusDTO, error) {
 
 	unpushed, _ := a.syncSvc.GetUnpushedOps()
 	dto.UnpushedOps = len(unpushed)
+	issues, err := a.syncSvc.LoadIssues()
+	if err != nil {
+		return nil, err
+	}
+	dto.Issues = issueList(issues)
 
 	if deviceToken != "" {
 		client := newSyncClient(serverURL, "", "", vaultPath)
@@ -217,6 +223,8 @@ func (a *App) syncStatus() (*SyncStatusDTO, error) {
 		dto.StatusLabel = "revoked"
 	case dto.LastError != "":
 		dto.StatusLabel = "error"
+	case len(dto.Issues) > 0:
+		dto.StatusLabel = "issues"
 	case dto.Connected:
 		dto.StatusLabel = "connected"
 	case dto.Configured:
@@ -531,6 +539,13 @@ func (a *App) syncNow() (map[string]interface{}, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read bootstrap state: %w", err)
 	}
+	issues, err := a.syncSvc.LoadIssues()
+	if err != nil {
+		return nil, err
+	}
+	if err := a.retryIssues(issues, client); err != nil {
+		return nil, err
+	}
 	initialSnapshot, err := a.syncSvc.LoadSnapshot()
 	if err != nil {
 		return nil, fmt.Errorf("load initial snapshot: %w", err)
@@ -546,7 +561,7 @@ func (a *App) syncNow() (map[string]interface{}, error) {
 		}
 		if err == nil {
 			if shared > 0 || needsTreeProjection(history) {
-				projected, lastPullSeq, err = a.bootstrapTree(client, history, lastPullSeq, initialSnapshot, shared)
+				projected, lastPullSeq, err = a.bootstrapTree(client, history, lastPullSeq, initialSnapshot, shared, issues)
 				if err == nil && shared > 0 {
 					initialSnapshot.ExcludePublished(history)
 				}
@@ -563,7 +578,7 @@ func (a *App) syncNow() (map[string]interface{}, error) {
 	// Pull before publishing. This makes the first reconciliation safe: remote
 	// state is applied or reported as a conflict before a pre-existing local
 	// vault can enqueue its bootstrap creates.
-	pulled, cursor, serverSequence, err := a.pullRemoteOpsWithSkips(client, lastPullSeq, !bootstrapComplete, obsoleteHistory)
+	pulled, cursor, serverSequence, err := a.pullRemoteOpsWithSkips(client, lastPullSeq, !bootstrapComplete, obsoleteHistory, issues)
 	if err != nil {
 		return nil, err
 	}
@@ -576,6 +591,11 @@ func (a *App) syncNow() (map[string]interface{}, error) {
 	}
 	pulled += projected
 	if !bootstrapComplete {
+		for _, item := range issues.Items {
+			if item.Op.EntityType == syncsvc.EntityFile {
+				delete(initialSnapshot.Entries, syncOperationPath(item.Op))
+			}
+		}
 		if err := a.syncSvc.RecordBootstrapOps(initialSnapshot); err != nil {
 			return nil, fmt.Errorf("record initial local snapshot: %w", err)
 		}
@@ -588,21 +608,26 @@ func (a *App) syncNow() (map[string]interface{}, error) {
 	if err != nil {
 		return nil, fmt.Errorf("get ops: %w", err)
 	}
-	for i := range unpushed {
-		unpushed[i].LastSeenServerSeq = cursor
+	ready := make([]syncsvc.Op, 0, len(unpushed))
+	for _, op := range unpushed {
+		if blockedBy(issues, op) {
+			continue
+		}
+		op.LastSeenServerSeq = cursor
+		if uploadErr := a.uploadPendingBlobs(client, []syncsvc.Op{op}); uploadErr != nil {
+			if err := deferFile(issues, op, false, true, uploadErr); err != nil {
+				message := fmt.Sprintf("blob upload: %v", err)
+				_ = a.updateSyncError(message)
+				_ = a.syncSvc.SetLastWarning(message)
+				return nil, fmt.Errorf("blob upload: %w", err)
+			}
+			continue
+		}
+		ready = append(ready, op)
 	}
 	pushResult := &syncsvc.PushResponse{}
-	if len(unpushed) > 0 {
-		if err := a.uploadPendingBlobs(client, unpushed); err != nil {
-			message := fmt.Sprintf("blob upload: %v", err)
-			_ = a.updateSyncError(message)
-			// A server-side file/quota limit is unresolved scanner input from the
-			// user's perspective: retain it visibly and keep the operation pending
-			// so a later sync retries rather than silently accepting the snapshot.
-			_ = a.syncSvc.SetLastWarning(message)
-			return nil, fmt.Errorf("blob upload: %w", err)
-		}
-		pushResult, err = a.pushPendingOps(client, unpushed)
+	if len(ready) > 0 {
+		pushResult, err = a.pushPendingOps(client, ready, issues)
 		if err != nil {
 			_ = a.updateSyncError(fmt.Sprintf("push: %v", err))
 			return nil, fmt.Errorf("push: %w", err)
@@ -611,7 +636,7 @@ func (a *App) syncNow() (map[string]interface{}, error) {
 
 	// Pull once more so this device durably acknowledges its own accepted
 	// operations and any concurrent remote operations without reapplying its own.
-	pulledAfterPush, _, finalServerSequence, err := a.pullRemoteOps(client, cursor, false)
+	pulledAfterPush, _, finalServerSequence, err := a.pullRemoteOpsWithSkips(client, cursor, false, nil, issues)
 	if err != nil {
 		return nil, err
 	}
@@ -638,6 +663,7 @@ func (a *App) syncNow() (map[string]interface{}, error) {
 		"pushed":         len(pushResult.Accepted),
 		"pulled":         pulled + pulledAfterPush,
 		"serverSequence": serverSequence,
+		"issues":         issueList(issues),
 	}
 	if len(pushResult.Conflicts) > 0 {
 		result["conflicts"] = pushResult.Conflicts
@@ -645,7 +671,7 @@ func (a *App) syncNow() (map[string]interface{}, error) {
 	return result, nil
 }
 
-func (a *App) pushPendingOps(client *syncsvc.Client, ops []syncsvc.Op) (*syncsvc.PushResponse, error) {
+func (a *App) pushPendingOps(client *syncsvc.Client, ops []syncsvc.Op, issues *syncsvc.Issues) (*syncsvc.PushResponse, error) {
 	result := &syncsvc.PushResponse{}
 	if len(ops) == 0 {
 		return result, nil
@@ -653,14 +679,31 @@ func (a *App) pushPendingOps(client *syncsvc.Client, ops []syncsvc.Op) (*syncsvc
 
 	batchSize := min(defaultSyncPushBatchSize, len(ops))
 	for offset := 0; offset < len(ops); {
+		if blockedBy(issues, ops[offset]) {
+			offset++
+			continue
+		}
 		end := min(offset+batchSize, len(ops))
+		for j := offset + 1; j < end; j++ {
+			if blockedBy(issues, ops[j]) {
+				end = j
+				break
+			}
+		}
 		batchResult, err := client.Push(ops[offset:end])
-		if isTooManyOperations(err) && end-offset > 1 {
+		if err != nil && (isTooManyOperations(err) || fileIssueReason(err) != "") && end-offset > 1 {
 			batchSize = max(1, (end-offset)/2)
 			continue
 		}
 		if err != nil {
-			return result, err
+			if end-offset != 1 {
+				return result, err
+			}
+			if err := deferFile(issues, ops[offset], false, true, err); err != nil {
+				return result, err
+			}
+			offset = end
+			continue
 		}
 		if err := a.syncSvc.MarkPushed(batchResult.Accepted); err != nil {
 			return result, fmt.Errorf("mark pushed: %w", err)
@@ -720,10 +763,10 @@ func (a *App) notifySyncChanges(treeChanged, filesChanged bool) {
 }
 
 func (a *App) pullRemoteOps(client *syncsvc.Client, cursor int, initialReconciliation bool) (pulled, nextCursor, serverSequence int, err error) {
-	return a.pullRemoteOpsWithSkips(client, cursor, initialReconciliation, nil)
+	return a.pullRemoteOpsWithSkips(client, cursor, initialReconciliation, nil, nil)
 }
 
-func (a *App) pullRemoteOpsWithSkips(client *syncsvc.Client, cursor int, initialReconciliation bool, obsoleteHistory map[string]bool) (pulled, nextCursor, serverSequence int, err error) {
+func (a *App) pullRemoteOpsWithSkips(client *syncsvc.Client, cursor int, initialReconciliation bool, obsoleteHistory map[string]bool, issues *syncsvc.Issues) (pulled, nextCursor, serverSequence int, err error) {
 	// Notify once per pull, including any successful prefix before an error.
 	var treeChanged, filesChanged bool
 	defer func() { a.notifySyncChanges(treeChanged, filesChanged) }()
@@ -749,7 +792,7 @@ func (a *App) pullRemoteOpsWithSkips(client *syncsvc.Client, cursor int, initial
 			}
 			lastSequenceInPage = op.ServerSequence
 			if !obsoleteHistory[op.OpID] {
-				if err := a.applyPulledOp(client, op, initialReconciliation, created); err != nil {
+				if err := a.applyOrDefer(issues, client, op, initialReconciliation, created); err != nil {
 					applyErr := pullApplyError(op, err)
 					_ = a.updateSyncError(applyErr.Error())
 					return pulled, nextCursor, serverSequence, applyErr

@@ -1153,6 +1153,12 @@ export function createPluginAPI(pluginId) {
           return App.PluginSyncResetKey(pluginId);
         });
       },
+      keepLocal: function(issueId) {
+        assertActive('sync.keepLocal');
+        return callBackendErrorString(pluginId, 'sync.keepLocal', function() {
+          return App.PluginSyncKeepLocal(pluginId, issueId);
+        });
+      },
       now: function() {
         assertActive('sync.now');
         return callBackend(pluginId, 'sync.now', function() {

@@ -378,6 +378,10 @@ export function PluginSyncDisconnect(arg1) {
   return window['go']['api']['App']['PluginSyncDisconnect'](arg1);
 }
 
+export function PluginSyncKeepLocal(arg1, arg2) {
+  return window['go']['api']['App']['PluginSyncKeepLocal'](arg1, arg2);
+}
+
 export function PluginSyncNow(arg1) {
   return window['go']['api']['App']['PluginSyncNow'](arg1);
 }
