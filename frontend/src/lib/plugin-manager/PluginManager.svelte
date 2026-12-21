@@ -518,7 +518,9 @@
     flex: 1;
     width: min(100%, 1100px);
     min-height: 0;
-    padding: 0.5rem 0.5rem 1.5rem 0;
+    box-sizing: border-box;
+    margin-inline: auto;
+    padding: 1rem clamp(0.75rem, 3%, 2rem) 1.5rem;
     position: relative;
   }
   header {

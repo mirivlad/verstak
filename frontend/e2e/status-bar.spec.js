@@ -39,6 +39,7 @@ test.describe('Status Bar host', () => {
     // The gear used to open a dropdown that grew an entry per installed
     // plugin; it now opens one window with those as sections.
     await expect(page.locator('[data-settings-section="plugins"]')).toBeVisible();
+    await expect(page.locator('[data-settings-section^="plugin:verstak.secrets:"]')).toHaveCount(0);
     await expect(page.locator('[data-settings-section="plugin:verstak.sync:verstak.sync.settings"]')).toBeVisible();
 
     await page.locator('.sidebar .plugin-item').filter({ hasText: 'Platform Test' }).click();
@@ -47,7 +48,14 @@ test.describe('Status Bar host', () => {
     await page.locator('[data-settings-menu-button]').click();
     await page.locator('[data-settings-section="plugins"]').click();
     await page.locator('[data-settings-open-plugin-manager]').click();
-    await expect(page.locator('.plugin-manager')).toBeVisible();
+    const manager = page.locator('.plugin-manager');
+    await expect(manager).toBeVisible();
+    const [left, right] = await manager.evaluate(node => {
+      const css = getComputedStyle(node);
+      return [parseFloat(css.paddingLeft), parseFloat(css.paddingRight)];
+    });
+    expect(left).toBeGreaterThanOrEqual(10);
+    expect(left).toBe(right);
   });
 
   test('refreshes statusBarItems after disabling plugin', async ({ page }) => {
