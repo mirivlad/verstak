@@ -213,6 +213,52 @@ func (s *Service) GetUnpushedOps() ([]Op, error) {
 	return unpushed, nil
 }
 
+// ReconcilePending acknowledges only identical operations in the current
+// vault's server log and returns the length of the shared history prefix.
+// A copied queue or a lost push response may have no pushed_at. Device IDs
+// are connection-specific and can change on re-pairing.
+func (s *Service) ReconcilePending(history []Op) (int, error) {
+	local, err := s.loadOps()
+	if err != nil {
+		return 0, err
+	}
+	byID := make(map[string]int, len(history))
+	for i, op := range history {
+		if _, duplicate := byID[op.OpID]; duplicate || op.OpID == "" {
+			return 0, fmt.Errorf("invalid operation ID at sequence %d", op.ServerSequence)
+		}
+		byID[op.OpID] = i
+	}
+	shared := make([]bool, len(history))
+	now := time.Now().UTC().Format(time.RFC3339)
+	changed := false
+	for i, op := range local {
+		n, ok := byID[op.OpID]
+		if !ok {
+			continue
+		}
+		seen := history[n]
+		if seen.EntityID != op.EntityID || seen.EntityType != op.EntityType || seen.OpType != op.OpType || seen.PayloadJSON != op.PayloadJSON {
+			return 0, fmt.Errorf("conflict: operation %s differs from server sequence %d", op.OpID, seen.ServerSequence)
+		}
+		shared[n] = true
+		if op.PushedAt == nil {
+			local[i].PushedAt = &now
+			changed = true
+		}
+	}
+	if changed {
+		if err := s.saveOps(local); err != nil {
+			return 0, err
+		}
+	}
+	prefix := 0
+	for prefix < len(shared) && shared[prefix] {
+		prefix++
+	}
+	return prefix, nil
+}
+
 // HasUnpushedPath reports whether a local operation still owns a path (or one
 // of its descendants). Pull uses it to turn an incoming overwrite/delete into
 // a visible conflict instead of silently replacing a local external edit.

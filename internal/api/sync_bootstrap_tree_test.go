@@ -52,6 +52,29 @@ func TestResumeInitialTreeHistory(t *testing.T) {
 	if err := app.treeV2.Initialize(); err != nil {
 		t.Fatal(err)
 	}
+	// These four local operations reached the server from another device.
+	// Their local pushed_at values are missing, as on a copied vault.
+	for _, item := range []struct {
+		kind, path, action string
+		payload            map[string]string
+	}{
+		{"folder", "PlatformTest", "create", map[string]string{"path": "PlatformTest"}},
+		{"file", "PlatformTest/a.txt", "create", map[string]string{"path": "PlatformTest/a.txt", "content": "test"}},
+		{"file", "PlatformTest/a.txt", "move", map[string]string{"fromPath": "PlatformTest/a.txt", "toPath": "PlatformTest/b.txt"}},
+		{"file", "PlatformTest/b.txt", "delete", map[string]string{"path": "PlatformTest/b.txt"}},
+	} {
+		if err := app.syncSvc.RecordOp(item.kind, item.path, item.action, item.payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared, err := app.syncSvc.GetUnpushedOps()
+	if err != nil || len(shared) != 4 {
+		t.Fatal("missing copied queue", err)
+	}
+	for i := range shared {
+		shared[i].ServerSequence = i + 1
+		shared[i].DeviceID = "remote"
+	}
 	if _, err := app.treeV2.CreateFolderFromSync("Работа", parentID, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +106,7 @@ func TestResumeInitialTreeHistory(t *testing.T) {
 	if err != nil || len(before) != 712 {
 		t.Fatal("unexpected pending count", len(before), err)
 	}
-	remote := profileHistory()
+	remote := append(shared, profileHistory()...)
 	accepted := map[string]bool{}
 	server := newLocalHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -128,10 +151,19 @@ func TestResumeInitialTreeHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertLastPullSequence(t, app.syncSvc, 19)
-	for _, op := range before {
+	for i, op := range before {
+		if i < len(shared) {
+			if accepted[op.OpID] {
+				t.Fatal("already published operation sent again", op.OpID)
+			}
+			continue
+		}
 		if !accepted[op.OpID] {
 			t.Fatal("pending operation lost", op.OpID)
 		}
+	}
+	if pending, err := app.syncSvc.GetUnpushedOps(); err != nil || len(pending) != 0 {
+		t.Fatal("queue not drained", len(pending), err)
 	}
 	expectText(t, app, "local.md", "mine")
 	if _, err := os.Stat(filepath.Join(root, "Профиль")); !os.IsNotExist(err) {
@@ -159,7 +191,7 @@ func TestBootstrapMoveOutOfTrashedParentAndRestore(t *testing.T) {
 		historyOp(24, "workspace", "restore", newDeal, "Чтение", ""),
 	)
 	for _, cursor := range []int{0, 24} {
-		_, end, err := app.bootstrapTree(nil, history, cursor, syncsvc.Snapshot{})
+		_, end, err := app.bootstrapTree(nil, history, cursor, syncsvc.Snapshot{}, 0)
 		if err != nil || end != 24 {
 			t.Fatal(end, err)
 		}
@@ -191,7 +223,7 @@ func TestBootstrapProjectionPreservesLocalEditsAndCursor(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := app.bootstrapTree(nil, history, 5, initial); err == nil || !strings.Contains(err.Error(), "conflict:") {
+		if _, _, err := app.bootstrapTree(nil, history, 5, initial, 0); err == nil || !strings.Contains(err.Error(), "conflict:") {
 			t.Fatalf("expected conflict: %v", err)
 		}
 		assertLastPullSequence(t, app.syncSvc, 5)
@@ -241,7 +273,7 @@ func TestBootstrapDoesNotRestoreQueuedLocalDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	history := append(profileHistory(), historyOp(20, "file", "create", "gone.md", "gone.md", ""))
-	if _, _, err := app.bootstrapTree(nil, history, 0, syncsvc.Snapshot{}); err == nil || !strings.Contains(err.Error(), "unpushed local removal") {
+	if _, _, err := app.bootstrapTree(nil, history, 0, syncsvc.Snapshot{}, 0); err == nil || !strings.Contains(err.Error(), "unpushed local removal") {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "gone.md")); !os.IsNotExist(err) {
@@ -261,4 +293,93 @@ func TestBootstrapRejectsAmbiguousIdentity(t *testing.T) {
 	if state.live["Профиль"].EntityID != newDeal {
 		t.Fatal("lost original Deal")
 	}
+}
+
+func TestSharedBootstrapUpdateRequiresUnchangedLocalVersion(t *testing.T) {
+	for _, edited := range []bool{false, true} {
+		t.Run(fmt.Sprint("edited=", edited), func(t *testing.T) {
+			app, root := newSyncFilesTestApp(t, []string{"files.read", "files.write"}, "local")
+			const file = "shared.md"
+			name := filepath.Join(root, file)
+			if err := os.WriteFile(name, []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := app.syncSvc.ScanAndRecord(); err != nil {
+				t.Fatal(err)
+			}
+			history, err := app.syncSvc.GetUnpushedOps()
+			if err != nil || len(history) != 1 {
+				t.Fatal(len(history), err)
+			}
+			history[0].DeviceID = "remote"
+			history[0].ServerSequence = 1
+			history = append(history, historyOp(2, "file", "update", file, file, ""))
+			initial, err := app.syncSvc.LoadSnapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			prefix, err := app.syncSvc.ReconcilePending(history)
+			if err != nil || prefix != 1 {
+				t.Fatal(prefix, err)
+			}
+			if edited {
+				if err := os.WriteFile(name, []byte("mine"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, _, err = app.bootstrapTree(nil, history, 0, initial, prefix)
+			if edited {
+				if err == nil || !strings.Contains(err.Error(), "conflict:") {
+					t.Fatal("expected conflict", err)
+				}
+				expectText(t, app, file, "mine")
+				assertLastPullSequence(t, app.syncSvc, 0)
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				expectText(t, app, file, "remote")
+				assertLastPullSequence(t, app.syncSvc, 2)
+			}
+		})
+	}
+}
+
+func TestReconcilePendingRejectsReusedIDWithoutPartialAcknowledgement(t *testing.T) {
+	app, _ := newSyncFilesTestApp(t, []string{"files.read", "files.write"}, "local")
+	for _, file := range []string{"a.md", "b.md"} {
+		if err := app.syncSvc.RecordOp("file", file, "create", map[string]string{"path": file, "content": "mine"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	history, err := app.syncSvc.GetUnpushedOps()
+	if err != nil || len(history) != 2 {
+		t.Fatal(len(history), err)
+	}
+	history[1].PayloadJSON = `{"path":"b.md","content":"different"}`
+	if _, err := app.syncSvc.ReconcilePending(history); err == nil {
+		t.Fatal("accepted operation ID collision")
+	}
+	if q, err := app.syncSvc.GetUnpushedOps(); err != nil || len(q) != 2 {
+		t.Fatal(len(q), err)
+	}
+}
+
+func TestBootstrapKeepsLocallyDeletedEmptyFolderAbsent(t *testing.T) {
+	app, root := newSyncFilesTestApp(t, []string{"files.read", "files.write"}, "local")
+	if err := app.syncSvc.RecordOp("folder", "PlatformTest", "delete", map[string]string{"path": "PlatformTest"}); err != nil {
+		t.Fatal(err)
+	}
+	history := []syncsvc.Op{historyOp(1, "folder", "create", "PlatformTest", "PlatformTest", "")}
+	if _, _, err := app.bootstrapTree(nil, history, 0, syncsvc.Snapshot{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "PlatformTest")); !os.IsNotExist(err) {
+		t.Fatal("recreated folder", err)
+	}
+	history = append(history, historyOp(2, "file", "create", "PlatformTest/live.md", "PlatformTest/live.md", ""))
+	if _, _, err := app.bootstrapTree(nil, history, 1, syncsvc.Snapshot{}, 0); err == nil {
+		t.Fatal("ignored remote file")
+	}
+	assertLastPullSequence(t, app.syncSvc, 1)
 }

@@ -540,9 +540,16 @@ func (a *App) syncNow() (map[string]interface{}, error) {
 	projected := 0
 	if !bootstrapComplete {
 		history, err := fetchInitialFileHistory(client)
+		var shared int
 		if err == nil {
-			if needsTreeProjection(history) {
-				projected, lastPullSeq, err = a.bootstrapTree(client, history, lastPullSeq, initialSnapshot)
+			shared, err = a.syncSvc.ReconcilePending(history)
+		}
+		if err == nil {
+			if shared > 0 || needsTreeProjection(history) {
+				projected, lastPullSeq, err = a.bootstrapTree(client, history, lastPullSeq, initialSnapshot, shared)
+				if err == nil && shared > 0 {
+					initialSnapshot.ExcludePublished(history)
+				}
 			} else {
 				obsoleteHistory = obsoleteInitialFileOps(history)
 			}

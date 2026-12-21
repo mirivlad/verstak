@@ -684,3 +684,20 @@ func assertUnpushedCount(t *testing.T, service *Service, want int) {
 		t.Fatalf("unpushed ops = %d, want %d", got, want)
 	}
 }
+
+func TestExcludePublishedKeepsDifferentLocalSnapshotContent(t *testing.T) {
+	initial := newSnapshot()
+	initial.Entries["old.md"] = SnapshotEntry{Type: EntityFile, Hash: "same"}
+	initial.Entries["mine.md"] = SnapshotEntry{Type: EntityFile, Hash: "new"}
+	initial.TreeOrderInitialized = true
+	initial.TreeOrder = json.RawMessage(`{"version":1,"children":{}}`)
+	initial.ExcludePublished([]Op{
+		{EntityType: EntityFile, EntityID: "old.md", OpType: OpCreate, PayloadJSON: `{"path":"old.md","contentHash":"same"}`},
+		{EntityType: EntityFile, EntityID: "old.md", OpType: OpDelete, PayloadJSON: `{"path":"old.md"}`},
+		{EntityType: EntityFile, EntityID: "mine.md", OpType: OpUpdate, PayloadJSON: `{"path":"mine.md","contentHash":"old"}`},
+		{EntityType: EntityWorkspaceTreeOrder, OpType: OpUpdate, PayloadJSON: `{"version":1, "children":{}}`},
+	})
+	if initial.TreeOrderInitialized || len(initial.Entries) != 1 || initial.Entries["mine.md"].Hash != "new" {
+		t.Fatal("wrong bootstrap candidates", initial)
+	}
+}

@@ -202,6 +202,32 @@ func (s *Service) scanAndRecord(scope scanScope) ([]string, error) {
 	return warnings, nil
 }
 
+// ExcludePublished filters only synthetic bootstrap candidates. After a
+// shared history is established, a snapshot can be newer than the copied
+// queue. Do not recreate a server-deleted file or roll back a newer ordering
+// when the exact snapshot version is already in this vault's history.
+// Actual queued edits (including recreations) are never filtered here.
+func (initial *Snapshot) ExcludePublished(history []Op) {
+	for _, op := range history {
+		switch op.EntityType {
+		case EntityWorkspaceTreeOrder:
+			if initial.TreeOrderInitialized && equalJSON(initial.TreeOrder, []byte(op.PayloadJSON)) {
+				initial.TreeOrderInitialized = false
+				initial.TreeOrder = nil
+			}
+		case EntityFile:
+			entry, ok := initial.Entries[op.EntityID]
+			if !ok || entry.Hash == "" || op.OpType != OpCreate && op.OpType != OpUpdate {
+				continue
+			}
+			var p struct{ Path, ContentHash string }
+			if json.Unmarshal([]byte(op.PayloadJSON), &p) == nil && p.Path == op.EntityID && p.ContentHash == entry.Hash {
+				delete(initial.Entries, op.EntityID)
+			}
+		}
+	}
+}
+
 // RecordBootstrapOps records creates for a pre-pull local snapshot. It is used
 // only after a successful initial pull, so an empty new vault never turns into
 // remote delete operations. Callers may pass the snapshot captured before the
