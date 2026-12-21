@@ -232,7 +232,9 @@ sha256sum -c SHA256SUMS --ignore-missing
 Для локального использования сервер не нужен.
 
 Для синхронизации между устройствами можно развернуть собственный
-[Verstak Sync Server](https://github.com/mirivlad/verstak-sync-server).
+[Verstak Server](https://github.com/mirivlad/verstak-server).
+
+После синхронизации новое Дело появляется в дереве без перезапуска. Во вкладке «Заметки» выберите «Все заметки» для просмотра Markdown-файлов из всего каталога `Notes/` или конкретную папку для просмотра её непосредственного содержимого. Новые заметки и подпапки создаются в выбранной папке. В режиме «Все заметки» используется корень `Notes/`. Для этой навигации обновите также официальные плагины «Заметки» и редактор.
 
 Каждый vault подключается отдельно. Основной копией данных остаётся локальный vault.
 
@@ -330,7 +332,7 @@ sudo apt install gcc-mingw-w64-x86-64 zip
 | [verstak-official-plugins](https://github.com/mirivlad/verstak-official-plugins)   | Официальные плагины файлов, заметок, журнала, задач и других инструментов |
 | [verstak-sdk](https://github.com/mirivlad/verstak-sdk)                             | TypeScript SDK, схемы и контракты плагинов                                |
 | [verstak-browser-extension](https://github.com/mirivlad/verstak-browser-extension) | Отправка материалов из браузера и необязательный учёт активности          |
-| [verstak-sync-server](https://github.com/mirivlad/verstak-sync-server)             | Необязательный собственный сервер синхронизации                           |
+| [verstak-server](https://github.com/mirivlad/verstak-server)             | Необязательный собственный сервер синхронизации                           |
 | [verstak-docs](https://github.com/mirivlad/verstak-docs)                           | Продуктовая и архитектурная документация                                  |
 
 Совместимые компоненты следует собирать из одной релизной линии.

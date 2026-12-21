@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/verstak/verstak-desktop/internal/core/appsettings"
+	"github.com/verstak/verstak-desktop/internal/core/events"
 	syncsvc "github.com/verstak/verstak-desktop/internal/core/sync"
 	"github.com/verstak/verstak-desktop/internal/core/workspacetree"
 )
@@ -345,5 +347,43 @@ func TestInitialPullFollowsOnlyNewlyMaterializedFiles(t *testing.T) {
 			}
 			expectText(t, app, "new.md", "v2")
 		})
+	}
+}
+
+func TestPullNotifiesTreeAfterRemoteChanges(t *testing.T) {
+	app, root := newSyncFilesTestApp(t, []string{"files.read", "files.write"}, "local")
+	app.treeV2 = workspacetree.NewService(root, nil)
+	if err := app.treeV2.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	app.ctx = context.Background()
+	old := emitFrontendEvent
+	t.Cleanup(func() { emitFrontendEvent = old })
+	var changes, fileChanges int
+	app.eventBus = events.NewBus()
+	app.eventBus.Subscribe("file.changed", func(events.Event) { fileChanges++ })
+	emitFrontendEvent = func(_ context.Context, name string, data ...interface{}) {
+		if name == "verstak:workspace-tree-changed" {
+			changes++
+		}
+	}
+	id := "da4cd52f-c82d-415f-a548-8cd8b16220ad"
+	ops := []syncsvc.Op{
+		{OpID: "deal", DeviceID: "mcp", ServerSequence: 1, EntityType: syncsvc.EntityWorkspace, EntityID: id, OpType: syncsvc.OpCreate, PayloadJSON: `{"workspaceId":"` + id + `","path":"Идеи","name":"Идеи"}`},
+		{OpID: "notes", DeviceID: "mcp", ServerSequence: 2, EntityType: syncsvc.EntityFolder, EntityID: "Идеи/Notes", OpType: syncsvc.OpCreate, PayloadJSON: `{"path":"Идеи/Notes"}`},
+	}
+	server := newLocalHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"server_sequence": 2, "page_last_sequence": 2, "ops": ops})
+	}))
+	defer server.Close()
+	client := syncsvc.NewClient(server.URL, "key", "local", root)
+	if _, _, _, err := app.pullRemoteOpsWithSkips(client, 0, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fileChanges != 1 {
+		t.Fatalf("file refreshes = %d, want one after pull", fileChanges)
+	}
+	if changes != 1 {
+		t.Fatalf("tree refreshes = %d, want one after pull", changes)
 	}
 }

@@ -702,6 +702,16 @@ func (a *App) pullRemoteOps(client *syncsvc.Client, cursor int, initialReconcili
 }
 
 func (a *App) pullRemoteOpsWithSkips(client *syncsvc.Client, cursor int, initialReconciliation bool, obsoleteHistory map[string]bool) (pulled, nextCursor, serverSequence int, err error) {
+	// Notify once per pull, including any successful prefix before an error.
+	var treeChanged, filesChanged bool
+	defer func() {
+		if treeChanged && a.ctx != nil {
+			emitFrontendEvent(a.ctx, "verstak:workspace-tree-changed")
+		}
+		if filesChanged {
+			a.publishFileActivity("file.changed", "verstak.sync", "", map[string]interface{}{"operation": "sync"})
+		}
+	}()
 	created := make(map[string]string)
 	nextCursor = cursor
 	for {
@@ -729,6 +739,14 @@ func (a *App) pullRemoteOpsWithSkips(client *syncsvc.Client, cursor int, initial
 					errMsg := fmt.Sprintf("pull apply failed at sequence %d for %s %s (%s): %v", op.ServerSequence, op.EntityType, path, op.OpID, err)
 					_ = a.updateSyncError(errMsg)
 					return pulled, nextCursor, serverSequence, fmt.Errorf("%s", errMsg)
+				}
+				if op.DeviceID == "" || op.DeviceID != a.localSyncDeviceID() {
+					switch op.EntityType {
+					case syncsvc.EntityWorkspace, syncsvc.EntityWorkspaceFolder, syncsvc.EntityWorkspaceTreeOrder:
+						treeChanged = true
+					case syncsvc.EntityFile, syncsvc.EntityFolder:
+						filesChanged = true
+					}
 				}
 			}
 			if err := a.syncSvc.RecordRemoteOp(op); err != nil {
@@ -905,9 +923,6 @@ func (a *App) applyRemoteOpWithClient(client *syncsvc.Client, op syncsvc.Op, ini
 		}
 		if err := a.treeV2.ApplyOrderState(state); err != nil {
 			return err
-		}
-		if a.ctx != nil {
-			emitFrontendEvent(a.ctx, "verstak:workspace-tree-changed")
 		}
 		return nil
 	}

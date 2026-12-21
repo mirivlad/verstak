@@ -72,7 +72,7 @@ No account, cloud service or sync server is required for local use.
 | **Secrets**              | Keep credentials and access information connected to the relevant Deal.                      |
 | **Templates**            | Manage repeatable Deal structures in Settings and choose one when creating a Deal.           |
 | **Plugins**              | Add, replace or disable tools without turning Verstak into one rigid monolithic application. |
-| **Optional sync**        | Synchronize vaults between devices using a self-hosted Verstak Sync Server.                  |
+| **Optional sync**        | Synchronize vaults between devices using a self-hosted Verstak Server.                  |
 
 ## Download and install
 
@@ -232,7 +232,9 @@ whether a Deal came from you, a rule or a guess is shown on each row.
 Local use does not require a server.
 
 For synchronization between devices, deploy the optional self-hosted
-[Verstak Sync Server](https://github.com/mirivlad/verstak-sync-server).
+[Verstak Server](https://github.com/mirivlad/verstak-server).
+
+Synced Deals appear in the sidebar without restarting. In Notes, All notes includes Markdown files throughout the Deal's `Notes/` directory. Select a folder to list only its direct notes and create notes or subfolders there. All notes creates at the root of `Notes/`. Update the official Notes and editor plugins with the desktop client.
 
 Each vault is connected separately. The local vault remains the primary copy of your data.
 
@@ -358,7 +360,7 @@ sudo apt install gcc-mingw-w64-x86-64 zip
 | [verstak-official-plugins](https://github.com/mirivlad/verstak-official-plugins)   | Official Files, Notes, Journal, Todo and other plugins |
 | [verstak-sdk](https://github.com/mirivlad/verstak-sdk)                             | TypeScript SDK, schemas and plugin contracts           |
 | [verstak-browser-extension](https://github.com/mirivlad/verstak-browser-extension) | Browser capture and optional activity integration      |
-| [verstak-sync-server](https://github.com/mirivlad/verstak-sync-server)             | Optional self-hosted synchronization server            |
+| [verstak-server](https://github.com/mirivlad/verstak-server)             | Optional self-hosted synchronization server            |
 | [verstak-docs](https://github.com/mirivlad/verstak-docs)                           | Product and platform architecture documentation        |
 
 Compatible components should be built from the same release line.

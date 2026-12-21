@@ -55,3 +55,33 @@ test('a note deleted after loading Overview leaves a useful error and the remain
   await expect(page.locator('[data-editor-mode]')).toHaveCount(0);
   consoleCollector.assertNoErrors();
 });
+
+test('Notes follows nested folders and creates inside the selected folder', async ({ page }) => {
+  await page.evaluate(() => {
+    window.__wailsMock.putVaultFile('Project/Notes/Для книг/Глава.md', '# Текст');
+    window.__wailsMock.putVaultFile('Project/Notes/Для книг/Архив/Черновик.markdown', '# Старое');
+  });
+  await page.getByRole('tab', { name: 'Notes', exact: true }).click();
+  const folder = path => page.locator('[data-notes-folder="' + path + '"]');
+  const books = 'Project/Notes/Для книг';
+  await expect(page.locator('[data-note-title="Черновик"]')).toBeVisible();
+  await folder(books).click();
+  await expect(page.locator('[data-note-title]')).toHaveCount(1);
+  await expect(page.locator('[data-note-title="Глава"]')).toBeVisible();
+  await page.locator('.notes-toolbar [data-action=folder]').click();
+  await page.locator('[data-notes-folder-input]').fill('Романы');
+  await page.locator('[data-notes-folder-input]').press('Enter');
+  await expect(folder(books + '/Романы')).toHaveAttribute('aria-current', 'true');
+  await page.locator('.notes-toolbar [data-action=create]').click();
+  await page.locator('[data-notes-create-input]').fill('Идея');
+  await page.locator('[data-notes-create-input]').press('Enter');
+  const editor = page.locator('[data-editor-mode]');
+  await expect(editor).toHaveAttribute('data-resource-path', books + '/Романы/Идея.md');
+  await editor.locator('.cm-content').fill('Изменено в Desktop');
+  await page.keyboard.press('Control+s');
+  await expect(editor.locator('[data-save-state]')).toHaveText('Saved');
+  await overview(page);
+  await page.getByRole('tab', { name: 'Notes', exact: true }).click();
+  await folder(books + '/Романы').click();
+  await expect(page.locator('[data-note-title="Идея"]')).toBeVisible();
+});

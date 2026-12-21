@@ -50,6 +50,8 @@
   let thumbGrabOffset = 0;
   let scrollObserver = null;
   let hasLoadedTree = false;
+  let loadId = 0;
+  let unsubscribeTree;
   let dragPointerY = 0;
   let treeListElement;
 
@@ -61,18 +63,16 @@
     window.addEventListener('verstak:create-workspace-requested', handleCreateWorkspaceRequest);
     window.addEventListener('verstak:edit-workspace-requested', handleEditWorkspaceRequest);
     window.addEventListener('keydown', handleDragKeyDown);
+    unsubscribeTree = window.runtime?.EventsOn?.('verstak:workspace-tree-changed', loadTree);
     await loadTree();
     if (typeof ResizeObserver !== 'undefined' && treeListElement) {
       scrollObserver = new ResizeObserver(measureThumb);
       scrollObserver.observe(treeListElement);
     }
     measureThumb();
-    // Also listen via Wails runtime events (Go EventsEmit).
-    if (window.runtime?.EventsOn) {
-      window.runtime.EventsOn('verstak:workspace-tree-changed', loadTree);
-    }
   });
   onDestroy(() => {
+    unsubscribeTree?.();
     if (unsubscribeLocale) unsubscribeLocale();
     window.removeEventListener('verstak:workspace-tree-changed', loadTree);
     window.removeEventListener('verstak:workspace-active-changed', handleActiveWorkspace);
@@ -88,18 +88,23 @@
     // after a drop or an external change updates in place: destroying the rows
     // resets scrollTop, which threw the user back to the top of the tree every
     // time they moved something.
+    const ticket = ++loadId;
     if (!hasLoadedTree) loading = true;
     const restoreScrollTop = treeListElement?.scrollTop || 0;
     loadError = '';
     try {
       const raw = await App.GetWorkspaceTreeV2();
-      if (raw?.error) { loadError = tr('workspaceTree.loadError'); return; }
+      if (ticket !== loadId) return;
+      if (raw?.error) { loading = false; loadError = tr('workspaceTree.loadError'); return; }
       tree = raw || { roots: [], currentWorkspaceId: '', revision: 0 };
       activeWid = tree.currentWorkspaceId || '';
       await loadExpanded();
       if (activeWid) ensureExpandedToWorkspace(activeWid);
       if (!focusedKey && tree.roots?.length) focusedKey = tree.roots[0].key;
-    } catch (e) { loadError = tr('workspaceTree.loadError'); }
+    } catch (e) {
+      if (ticket !== loadId) return;
+      loadError = tr('workspaceTree.loadError');
+    }
     loading = false;
     hasLoadedTree = true;
     if (restoreScrollTop) {
