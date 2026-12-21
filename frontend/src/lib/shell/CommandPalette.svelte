@@ -196,6 +196,15 @@
       const details = err?.message || String(err);
       debug.log('[CommandPalette] command failed:', details);
       App.WriteFrontendLog('CommandPalette', `command failed: ${details}`).catch(() => {});
+      if (command.shellAction === 'sync-now') {
+        const result = await App.PluginSyncStatus('verstak.sync').catch(() => null);
+        const status = Array.isArray(result) ? result[0] : result;
+        if (status?.lastError) {
+          closePalette();
+          await runShellCommand({ shellAction: 'sync-settings' });
+          return;
+        }
+      }
       setStatus('error', tr('command.failed', {
         title: command.title || command.id,
       }, `Could not run ${command.title || command.id}. Please try again.`));

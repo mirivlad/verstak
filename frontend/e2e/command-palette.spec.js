@@ -127,6 +127,23 @@ test.describe('Command Palette', () => {
       .toHaveAttribute('aria-selected', 'true');
   });
 
+  test('opens the specific persisted sync failure without exposing backend details', async ({ page }) => {
+    await page.evaluate(() => {
+      const lastError = 'pull apply failed at sequence 6 for file Профиль/Notes/qqq1.md (test-id): parent-not-found: Профиль/Notes';
+      window.go.api.App.PluginSyncNow = () => Promise.resolve([{}, lastError]);
+      window.go.api.App.PluginSyncStatus = () => Promise.resolve([{ configured: true, lastError }, '']);
+    });
+
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+K' : 'Control+K');
+    await page.locator('[data-command-palette-input]').fill('sync now');
+    await page.keyboard.press('Enter');
+
+    const settings = page.locator('[data-settings-window]');
+    await expect(settings).toContainText('Operation 6 · Профиль/Notes/qqq1.md');
+    await expect(settings).toContainText('The parent folder is missing.');
+    await expect(settings).not.toContainText('test-id');
+  });
+
   test('keeps technical command failures out of the palette status', async ({ page }) => {
     await page.evaluate(() => {
       window.go.api.App.PluginSyncNow = () => Promise.resolve('[plugin:verstak.sync] sync.now failed: internal service code 42');
